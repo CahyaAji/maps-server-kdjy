@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>maps-serve demo</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: monospace; }
+    #map { position: absolute; top: 0; bottom: 0; width: 100%; }
+    #log {
+      position: absolute; top: 10px; right: 10px; z-index: 2;
+      background: rgba(0,0,0,0.8); color: #0f0; padding: 10px 14px;
+      border-radius: 4px; font-size: 11px; max-width: 420px;
+      max-height: 300px; overflow-y: auto; white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="log"></div>
+
+  <script>
+    // Works wherever this page is opened from:
+    //   - http://<server>:8080/demo/   (served by maps-serve: same origin)
+    //   - VS Code Live Server, file://, any other web server
+    // The maps-serve address is found by probing /healthz on, in order:
+    //   ?server=...  ->  this page's own origin  ->  the address saved from last time  ->  asking you.
+    var logEl = document.getElementById('log');
+    var lines = [];
+    function log(msg) {
+      lines.push(msg);
+      if (lines.length > 25) lines.shift();
+      logEl.textContent = lines.join('\n');
+    }
+
+    function clean(u) { return (u || '').trim().replace(/\/+$/, ''); }
+
+    function isMapsServe(base) {
+      var ctl = new AbortController();
+      var timer = setTimeout(function () { ctl.abort(); }, 3000);
+      return fetch(base + '/healthz', { cache: 'no-store', signal: ctl.signal })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (j) { return !!(j && j.status === 'ok'); })
+        .catch(function () { return false; })
+        .then(function (ok) { clearTimeout(timer); return ok; });
+    }
+
+    function resolveBase() {
+      var candidates = [];
+      var param = new URLSearchParams(location.search).get('server');
+      if (param) candidates.push(clean(param));
+      if (location.protocol === 'http:' || location.protocol === 'https:') candidates.push(location.origin);
+      var saved = null;
+      try { saved = localStorage.getItem('maps-serve-base'); } catch (e) {}
+      if (saved) candidates.push(clean(saved));
+
+      var seen = {};
+      candidates = candidates.filter(function (c) { if (!c || seen[c]) return false; seen[c] = 1; return true; });
+
+      function tryNext(i) {
+        if (i >= candidates.length) return Promise.resolve(null);
+        return isMapsServe(candidates[i]).then(function (ok) {
+          if (ok) return candidates[i];
+          log('Not maps-serve: ' + candidates[i]);
+          return tryNext(i + 1);
+        });
+      }
+
+      return tryNext(0).then(function (found) {
+        if (found) return found;
+        var answer = clean(prompt('maps-serve address (example: http://192.168.2.7:8080)', saved || 'http://localhost:8080'));
+        if (!answer) return null;
+        return isMapsServe(answer).then(function (ok) {
+          if (!ok) { log('No maps-serve answering at ' + answer + ' (/healthz failed)'); return null; }
+          return answer;
+        });
+      });
+    }
+
+    // MapLibre from the local copy (offline) with a CDN fallback; needs a base to find the local copy.
+    function loadScript(src) {
+      return new Promise(function (resolve, reject) {
+        var s = document.createElement('script');
+        s.src = src; s.onload = resolve; s.onerror = reject;
+        document.head.appendChild(s);
+      });
+    }
+    function loadCss(href) {
+      var l = document.createElement('link');
+      l.rel = 'stylesheet'; l.href = href;
+      document.head.appendChild(l);
+    }
+    function loadMapLibre(base) {
+      return loadScript(base + '/assets/maplibre-gl.js')
+        .then(function () { loadCss(base + '/assets/maplibre-gl.css'); log('MapLibre: local copy'); })
+        .catch(function () {
+          log('MapLibre: local copy missing, using CDN (needs internet)');
+          loadCss('https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css');
+          return loadScript('https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js');
+        });
+    }
+
+    function start(BASE) {
+      // Cache-bust so a stale style can never be reused.
+      var styleUrl = BASE + '/style/openmaptiles.json?t=' + Date.now();
+
+      fetch(styleUrl, { cache: 'no-store' })
+        .then(function (r) {
+          if (!r.ok) throw new Error('style HTTP ' + r.status);
+          return r.json();
+        })
+        .then(function (style) {
+          log('Style sources: ' + Object.keys(style.sources).join(', '));
+          log('Style layers: ' + style.layers.length);
+          var src = style.sources['vector-osm'];
+          if (src) log('Tiles: ' + src.tiles[0]);
+          return fetch(BASE + '/vtiles/4/13/8.mvt');
+        })
+        .then(function (r) {
+          log('Test tile 4/13/8: HTTP ' + r.status + ' ' + (r.headers.get('content-type') || ''));
+          // Labels need glyphs. If this is not 200, text layers cannot be drawn.
+          return fetch(BASE + '/fonts/Open%20Sans%20Regular/0-255.pbf');
+        })
+        .then(function (r) {
+          log('Font "Open Sans Regular" 0-255.pbf: HTTP ' + r.status + (r.ok ? '' : '  <-- labels will fail'));
+        })
+        .catch(function (e) { log('FETCH ERROR: ' + e.message); });
+
+      var map = new maplibregl.Map({
+        container: 'map',
+        style: styleUrl,
+        center: [117.0, -2.5],
+        zoom: 4,
+        maxZoom: 14
+      });
+      map.addControl(new maplibregl.NavigationControl(), 'top-left');
+      map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
+
+      map.on('load', function () { log('Map loaded'); });
+      // After each move/zoom settles, say what is really on screen.
+      map.on('idle', function () {
+        var c = map.getCenter();
+        var feats = map.queryRenderedFeatures();
+        var byLayer = {};
+        feats.forEach(function (f) { byLayer[f.layer.id] = (byLayer[f.layer.id] || 0) + 1; });
+        log('idle z=' + map.getZoom().toFixed(1) + ' center=' + c.lng.toFixed(2) + ',' + c.lat.toFixed(2) +
+            ' rendered=' + feats.length + ' ' + JSON.stringify(byLayer));
+      });
+      map.on('error', function (e) {
+        log('MAP ERROR: ' + (e.error && e.error.message ? e.error.message : JSON.stringify(e)));
+      });
+    }
+
+    log('Page origin: ' + location.origin);
+    resolveBase().then(function (base) {
+      if (!base) { log('Stopped: no maps-serve address. Reload and enter it, or use ?server=http://<ip>:8080'); return; }
+      try { localStorage.setItem('maps-serve-base', base); } catch (e) {}
+      log('maps-serve: ' + base);
+      return loadMapLibre(base).then(function () { start(base); });
+    }).catch(function (e) { log('Could not start: ' + e); });
+  </script>
+</body>
+</html>

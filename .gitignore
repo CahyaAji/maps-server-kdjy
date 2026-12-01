@@ -1,0 +1,7 @@
+maps-serve
+*.pmtiles
+assets/fonts/*
+!assets/fonts/.gitkeep
+assets/sprites/*
+!assets/sprites/.gitkeep
+assets/maplibre-gl.*

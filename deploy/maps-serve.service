@@ -1,0 +1,28 @@
+[Unit]
+Description=Offline Map Tile Server (PMTiles)
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/maps-serve
+ExecStart=/opt/maps-serve/maps-serve \
+  -listen :3001 \
+  -pmtiles /opt/maps-serve/maps-asset/indonesia-260917.pmtiles \
+  -public-url http://localhost:3001 \
+  -cors-origin * \
+  -cache-size 64 \
+  -assets-dir /opt/maps-serve/assets
+Restart=always
+RestartSec=5
+
+# Security hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/maps-serve
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
