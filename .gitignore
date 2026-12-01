@@ -1,4 +1,4 @@
-maps-serve
+maps-assets
 *.pmtiles
 assets/fonts/*
 !assets/fonts/.gitkeep
