@@ -141,3 +141,42 @@ go run ./cmd/inspect maps-asset/indonesia-260917.pmtiles
 ## License
 
 MIT
+
+
+# Deploy maps-serve
+
+## On the server
+
+```sh
+# 1. Build & copy binary + assets
+GOOS=linux GOARCH=amd64 go build -o maps-serve ./cmd/maps-serve
+scp maps-serve root@<server>:/opt/maps-serve/
+scp -r assets maps-asset testdata root@<server>:/opt/maps-serve/
+scp scripts/download_assets.sh scripts/download_maplibre.sh root@<server>:/opt/maps-serve/
+
+# 2. SSH in, download fonts + MapLibre (needs internet, once)
+ssh root@<server>
+cd /opt/maps-serve
+./download_assets.sh      # fixes font 404
+./download_maplibre.sh    # fixes "local copy missing"
+
+# 3. Start
+./maps-serve -listen :3001 -public-url http://<server-ip>:3001
+
+
+http://<server-ip>:3001/demo/
+
+
+####
+# 1. Copy the service file
+sudo cp deploy/maps-serve.service /etc/systemd/system/
+
+# 2. Fix ownership (service runs as www-data)
+sudo chown -R www-data:www-data /opt/maps-serve
+
+# 3. Enable autostart & start now
+sudo systemctl daemon-reload
+sudo systemctl enable --now maps-serve
+
+# 4. Verify
+sudo systemctl status maps-serve
